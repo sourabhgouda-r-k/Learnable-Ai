@@ -1,5 +1,6 @@
 from flask import Blueprint, current_app, jsonify, request
 from flask_jwt_extended import get_jwt_identity, jwt_required
+from flask import request, jsonify
 
 from extensions import get_db
 from services.gemini_service import AIServiceError, GeminiService
@@ -330,3 +331,89 @@ def get_progress():
         ),
         200,
     )
+
+
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+IST = ZoneInfo("Asia/Kolkata")
+
+
+@practice_bp.route("/progress/practice-performance", methods=["GET"])
+@jwt_required()
+def get_practice_performance():
+
+    user_oid = parse_object_id(get_jwt_identity())
+
+    if not user_oid:
+        return jsonify({"error": "Invalid user identity."}), 401
+
+    period = request.args.get("period", "today")
+
+    allowed_periods = {
+        "today": 0,
+        "yesterday": 1,
+        "7days": 7,
+        "30days": 30
+    }
+
+    if period not in allowed_periods:
+        return jsonify({"error": "Invalid performance period."}), 400
+
+    now = datetime.now(IST)
+    today = now.date()
+
+    if period == "today":
+        start_date = today
+        end_date = today + timedelta(days=1)
+
+    elif period == "yesterday":
+        start_date = today - timedelta(days=1)
+        end_date = today
+
+    else:
+        days = allowed_periods[period]
+        start_date = today - timedelta(days=days - 1)
+        end_date = today + timedelta(days=1)
+
+    # Convert Indian local dates into UTC boundaries
+    start_datetime = datetime.combine(
+        start_date,
+        datetime.min.time(),
+        tzinfo=IST
+    ).astimezone(timezone.utc)
+
+    end_datetime = datetime.combine(
+        end_date,
+        datetime.min.time(),
+        tzinfo=IST
+    ).astimezone(timezone.utc)
+
+    db = get_db()
+
+    attempts = list(
+        db.practice_attempts.find({
+            "user_id": user_oid,
+            "created_at": {
+                "$gte": start_datetime,
+                "$lt": end_datetime
+            }
+        })
+    )
+
+    total_attempts = len(attempts)
+
+    average_score = (
+        round(
+            sum(float(a.get("score_percent", 0)) for a in attempts)
+            / total_attempts
+        )
+        if total_attempts > 0
+        else 0
+    )
+
+    return jsonify({
+        "period": period,
+        "average_score": average_score,
+        "practice_attempts": total_attempts
+    }), 200
